@@ -1,0 +1,107 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────
+# RAPTOR — Regulatory And Payment Transaction Operations Router
+# Local Development Stack
+# ─────────────────────────────────────────────────────────────
+
+networks:
+  raptor-net:
+    driver: bridge
+
+volumes:
+  raptor-postgres-data:
+  raptor-kafka-data:
+
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: raptor-postgres
+    networks: [raptor-net]
+    ports: ["5434:5432"]
+    environment:
+      POSTGRES_DB: raptor_db
+      POSTGRES_USER: raptor
+      POSTGRES_PASSWORD: raptor_secret
+    volumes:
+      - raptor-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U raptor -d raptor_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: raptor-kafka
+    networks: [raptor-net]
+    ports: ["9096:9092","9097:9094"]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:29093,EXTERNAL://0.0.0.0:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9097
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 6
+      CLUSTER_ID: "RaptorKRaftCluster001"
+    volumes:
+      - raptor-kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL","kafka-topics --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: raptor-kafka-ui
+    networks: [raptor-net]
+    ports: ["9082:8080"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: raptor-local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+
+  zipkin:
+    image: openzipkin/zipkin:3
+    container_name: raptor-zipkin
+    networks: [raptor-net]
+    ports: ["9413:9411"]
+
+  raptor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: raptor-app
+    networks: [raptor-net]
+    ports: ["8090:8090"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: raptor_db
+      DB_USER: raptor
+      DB_PASS: raptor_secret
+      KAFKA_SERVERS: kafka:9092
+      ZIPKIN_URL: http://zipkin:9411
+      SPRING_PROFILES_ACTIVE: docker
+      JAVA_OPTS: "-Xms512m -Xmx1g -XX:+UseG1GC -XX:MaxGCPauseMillis=200"
+    healthcheck:
+      test: ["CMD-SHELL","curl -f http://localhost:8090/actuator/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
